@@ -1,0 +1,29 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: userapp
+      POSTGRES_USER: userapp
+      POSTGRES_PASSWORD: ci-password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U userapp -d userapp"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    image: user-app-backend:${IMAGE_TAG}
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/userapp
+      SPRING_DATASOURCE_USERNAME: userapp
+      SPRING_DATASOURCE_PASSWORD: ci-password
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  frontend:
+    image: user-app-frontend:${IMAGE_TAG}
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
