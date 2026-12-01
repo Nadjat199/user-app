@@ -1,0 +1,137 @@
+name: CD - User App
+
+on:
+  workflow_run:
+    workflows: ["CI - User App"]
+    types:
+      - completed
+    branches:
+      - main
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: user-app-production
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: eu-west-1
+  EKS_CLUSTER: user-app-prod-eks
+  NAMESPACE: user-app
+  REGISTRY: 539247450175.dkr.ecr.eu-west-1.amazonaws.com
+  IMAGE_TAG: ${{ github.event.workflow_run.head_sha }}
+
+jobs:
+
+  deploy:
+    name: Deploy to AWS EKS
+
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      vars.ECR_PUSH_ENABLED == 'true' &&
+      vars.CD_ENABLED == 'true'
+
+    runs-on: ubuntu-latest
+
+    timeout-minutes: 20
+
+    steps:
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: 'v1.35.11'
+
+      - name: Connect to EKS
+        run: |
+          aws eks update-kubeconfig \
+            --region "$AWS_REGION" \
+            --name "$EKS_CLUSTER"
+
+      - name: Verify ECR images
+        run: |
+          set -euo pipefail
+
+          for COMPONENT in backend frontend; do
+            aws ecr describe-images \
+              --repository-name "user-app-prod-$COMPONENT" \
+              --image-ids imageTag="$IMAGE_TAG"
+          done
+
+      - name: Verify Kubernetes resources
+        run: |
+          kubectl get deployments -n "$NAMESPACE"
+          kubectl get services -n "$NAMESPACE"
+          kubectl get configmap user-app-config -n "$NAMESPACE"
+          kubectl get secret user-app-secret -n "$NAMESPACE"
+
+      - name: Deploy Backend
+        run: |
+          kubectl set image deployment/backend \
+            backend="$REGISTRY/user-app-prod-backend:$IMAGE_TAG" \
+            -n "$NAMESPACE"
+
+          kubectl rollout status deployment/backend \
+            -n "$NAMESPACE" \
+            --timeout=300s
+
+      - name: Deploy Frontend
+        run: |
+          kubectl set image deployment/frontend \
+            frontend="$REGISTRY/user-app-prod-frontend:$IMAGE_TAG" \
+            -n "$NAMESPACE"
+
+          kubectl rollout status deployment/frontend \
+            -n "$NAMESPACE" \
+            --timeout=300s
+
+      - name: Get application URL
+        run: |
+          HOST=$(kubectl get svc frontend \
+            -n "$NAMESPACE" \
+            -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+
+          test -n "$HOST"
+
+          echo "APP_URL=http://$HOST" >> "$GITHUB_ENV"
+
+      - name: Smoke tests
+        run: |
+          bash scripts/smoke-test.sh "$APP_URL"
+
+      - name: Deployment summary
+        run: |
+          kubectl get deployments,pods,services \
+            -n "$NAMESPACE" -o wide
+
+          echo "Application URL: $APP_URL"
+          echo "Deployed version: $IMAGE_TAG"
+
+          echo "## Deployment successful" >> "$GITHUB_STEP_SUMMARY"
+          echo "Application: $APP_URL" >> "$GITHUB_STEP_SUMMARY"
+          echo "Version: $IMAGE_TAG" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Troubleshooting
+        if: failure()
+        run: |
+          kubectl get pods -n "$NAMESPACE" -o wide || true
+          kubectl get events -n "$NAMESPACE" \
+            --sort-by=.lastTimestamp || true
+          kubectl logs deployment/backend \
+            -n "$NAMESPACE" --tail=100 || true
+          kubectl logs deployment/frontend \
+            -n "$NAMESPACE" --tail=100 || true
