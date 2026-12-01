@@ -20,7 +20,7 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: 539247450175.dkr.ecr.eu-west-1.amazonaws.com/user-app-prod-frontend:
+          image: "539247450175.dkr.ecr.eu-west-1.amazonaws.com/user-app-prod-frontend:8a9e1a20823df61e8f74fe8980bde320b2a6d961"
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 80
